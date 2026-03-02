@@ -9,16 +9,21 @@ pub fn start() -> (
     let (tx, rx) = std::sync::mpsc::channel::<Event>();
     let mut to_compositor_leftover: Option<Vec<u8>> = None;
     let mut to_client_leftover: Option<Vec<u8>> = None;
+    let mut start_time = SystemTime::now();
 
     let join_handle = thread::spawn(move || {
-        let mut context = Context::new();
+        let mut contexts = std::collections::HashMap::<u32, Context>::new();
 
         while let Ok(message) = rx.recv() {
             match message.event_type {
                 EventType::ProcessStarted => {
-                    context.start_time = message.timestamp;
+                    start_time = message.timestamp;
                 }
                 EventType::ToCompositor | EventType::ToClient => {
+                    if !contexts.contains_key(&message.connection_id) {
+                        contexts.insert(message.connection_id, Context::new());
+                    }
+                    let mut context = contexts.get_mut(&message.connection_id).unwrap();
                     let mut payload = message.payload;
                     let leftover = if let EventType::ToClient = message.event_type {
                         &mut to_client_leftover
@@ -88,9 +93,8 @@ pub fn start() -> (
         }
 
         // tx was disconnected, so now we aggragate our data and return it.
-
-        let mut surfaces = context.surfaces.iter().collect::<Vec<_>>();
-        surfaces.sort_by(|&(_, a), &(_, b)| {
+        let mut surfaces = contexts.values().flat_map(|ctx| ctx.surfaces.clone()).collect::<Vec<_>>();
+        surfaces.sort_by(|(_, a), (_, b)| {
             (a.last_height.unwrap_or(0) * a.last_width.unwrap_or(0))
                 .cmp(&(b.last_height.unwrap_or(0) * b.last_width.unwrap_or(0)))
         });
@@ -102,13 +106,12 @@ pub fn start() -> (
             {
                 return Some(
                     first_commit
-                        .duration_since(context.start_time)
+                        .duration_since(start_time)
                         .unwrap()
                         .as_millis(),
                 );
             }
         }
-
         None
     });
 
@@ -143,7 +146,7 @@ fn parse_to_compositor(
                 let callback_id = consume_u32(&mut payload)?;
                 #[cfg(debug_assertions)]
                 eprintln!(
-                    "-> comp: GlobalDisplay(obj{:x})::Sync into {}",
+                    "-> comp: GlobalDisplay(obj{:x})::Sync into obj{:x}",
                     obj_id, callback_id
                 );
                 context
@@ -184,8 +187,8 @@ fn parse_to_compositor(
                     context.object_type_registry.insert(id, wayland_type);
                     #[cfg(debug_assertions)]
                     eprintln!(
-                        "-> comp: Registry(obj{:x})::Bind obj{:x} {:?} v{}",
-                        obj_id, id, wayland_type, version
+                        "-> comp: Registry(obj{:x})::Bind obj{:x}({:?}) {} v{}",
+                        obj_id, id, wayland_type, interface, version
                     );
                 } else {
                     #[cfg(debug_assertions)]
@@ -475,7 +478,6 @@ fn consume_wayland_message<'a>(payload: &mut &'a [u8]) -> (u32, u16, usize, &'a 
 }
 
 struct Context {
-    start_time: SystemTime,
     object_type_registry: std::collections::HashMap<u32, WaylandTypes>,
     surfaces: std::collections::HashMap<u32, SurfaceInfo>,
     xdg_surfaces: std::collections::HashMap<u32, u32>,
@@ -485,7 +487,6 @@ struct Context {
 impl Context {
     fn new() -> Self {
         let mut ret = Self {
-            start_time: SystemTime::now(),
             object_type_registry: std::collections::HashMap::<u32, WaylandTypes>::new(),
             surfaces: std::collections::HashMap::<u32, SurfaceInfo>::new(),
             xdg_surfaces: std::collections::HashMap::<u32, u32>::new(),
@@ -518,6 +519,7 @@ enum CallbackType {
     Sync,
 }
 
+#[derive(Clone)]
 struct SurfaceInfo {
     created_at: SystemTime,
     xdg_surface: Option<u32>,
@@ -561,14 +563,16 @@ pub enum EventType {
 }
 
 pub struct Event {
+    connection_id: u32,
     event_type: EventType,
     timestamp: SystemTime,
     payload: Vec<u8>,
 }
 
 impl Event {
-    pub fn new(event_type: EventType, timestamp: SystemTime, payload: Vec<u8>) -> Self {
+    pub fn new(connection_id: u32, event_type: EventType, timestamp: SystemTime, payload: Vec<u8>) -> Self {
         Self {
+            connection_id,
             event_type,
             timestamp,
             payload,

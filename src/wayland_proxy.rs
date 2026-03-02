@@ -61,6 +61,8 @@ pub fn start(tx: std::sync::mpsc::Sender<wayland_processor::Event>) {
 
     poller.add(client_socket.as_raw_fd());
 
+    let mut connection_id = 0;
+
     // Spawn child process with our wayland proxy socket
     let mut child = Command::new(&args[1])
         .args(&args[2..])
@@ -70,6 +72,7 @@ pub fn start(tx: std::sync::mpsc::Sender<wayland_processor::Event>) {
         .expect("failed to execute child");
 
     tx.send(wayland_processor::Event::new(
+        0,
         wayland_processor::EventType::ProcessStarted,
         SystemTime::now(),
         Vec::new(),
@@ -108,18 +111,21 @@ pub fn start(tx: std::sync::mpsc::Sender<wayland_processor::Event>) {
             poller.add(compositor_socket.as_raw_fd());
 
             let connection = ProxiedConnection {
+                connection_id,
                 client,
                 compositor: compositor_socket,
                 to_client_buffer: VecDeque::new(),
                 to_compositor_buffer: VecDeque::new(),
                 ..
             };
+            connection_id += 1;
             connections.push(connection);
         }
 
         // Buffer incoming messages
         for connection in &mut connections {
             incomming(
+                connection.connection_id,
                 &mut connection.client,
                 &mut connection.to_compositor_buffer,
                 &mut connection.compositor,
@@ -128,6 +134,7 @@ pub fn start(tx: std::sync::mpsc::Sender<wayland_processor::Event>) {
                 wayland_processor::EventType::ToCompositor,
             );
             incomming(
+                connection.connection_id,
                 &mut connection.compositor,
                 &mut connection.to_client_buffer,
                 &mut connection.client,
@@ -153,6 +160,7 @@ pub fn start(tx: std::sync::mpsc::Sender<wayland_processor::Event>) {
 }
 
 fn incomming(
+    connection_id: u32,
     from: &mut UnixStream,
     to_buffer: &mut VecDeque<BufferedMessage>,
     to: &mut UnixStream,
@@ -178,6 +186,7 @@ fn incomming(
                 return;
             }
             let _ = side_channel.send(wayland_processor::Event::new(
+                connection_id,
                 event_type,
                 timestamp,
                 buf[..n].to_vec(),
@@ -282,6 +291,7 @@ fn is_child_process_running(child: &mut std::process::Child) -> bool {
 }
 
 struct ProxiedConnection {
+    connection_id: u32,
     client: UnixStream,
     compositor: UnixStream,
     disconnected: bool = false,
