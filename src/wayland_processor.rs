@@ -42,38 +42,21 @@ pub fn start() -> (
                         // So far wayland clients are pretty good about sending complete messages
                         payload = leftover.iter().chain(&payload).copied().collect();
                     }
-                    let mut slice = payload.as_mut_slice();
+                    let slice = &mut &payload[..];
                     *leftover = None;
 
                     while !slice.is_empty() {
-                        if slice.len() < 8 {
-                            *leftover = Some(slice.to_vec());
-                            break;
-                        }
-                        let peek_size =
-                            u16::from_ne_bytes(slice[6..8].try_into().unwrap()) as usize;
-                        if peek_size > slice.len() {
-                            *leftover = Some(slice.to_vec());
-                            break;
-                        }
-
-                        let original_payload = &slice[0..peek_size];
+                        let original_slice = &slice[..];
 
                         let ret = if let EventType::ToClient = message.event_type {
-                            parse_to_client(
-                                &mut &slice[0..peek_size],
-                                message.timestamp,
-                                &mut context,
-                            )
+                            parse_to_client(slice, message.timestamp, &mut context)
                         } else {
-                            parse_to_compositor(
-                                &mut &slice[0..peek_size],
-                                message.timestamp,
-                                &mut context,
-                            )
+                            parse_to_compositor(slice, message.timestamp, &mut context)
                         };
 
-                        if let Err(e) = ret {
+                        if let Err(WaylandError::BufferTooSmall) = ret {
+                            *leftover = Some(slice.to_vec());
+                        } else if let Err(e) = ret {
                             eprintln!(
                                 "{}: ERR unable to parse message: {:?}\nBytes: {}",
                                 get_dir_error_string(&message.event_type),
@@ -85,8 +68,6 @@ pub fn start() -> (
                                     .join(" ")
                             );
                         }
-
-                        slice = &mut slice[peek_size..];
                     }
                 }
             }
@@ -137,7 +118,7 @@ fn parse_to_compositor(
     timestamp: SystemTime,
     context: &mut Context,
 ) -> Result<(), WaylandError> {
-    let (obj_id, opcode, size, mut payload) = consume_wayland_message(message);
+    let (obj_id, opcode, size, mut payload) = consume_wayland_message(message)?;
 
     match context.object_type_registry.get(&obj_id) {
         Some(WaylandTypes::GlobalDisplay) => {
@@ -377,7 +358,8 @@ fn parse_to_client(
     timestamp: SystemTime,
     context: &mut Context,
 ) -> Result<(), WaylandError> {
-    let (obj_id, opcode, size, mut payload) = consume_wayland_message(&mut *message);
+    let (obj_id, opcode, size, mut payload) = consume_wayland_message(&mut *message)?;
+
     match context.object_type_registry.get(&obj_id) {
         Some(WaylandTypes::Registry) => {
             if opcode == 0 {
@@ -443,15 +425,16 @@ fn parse_to_client(
 }
 
 fn consume_u32(payload: &mut &[u8]) -> Result<u32, WaylandError> {
-    if payload.len() < 4 {
-        return Err(WaylandError::MalformedMessage);
-    }
-    if let Ok(ary) = payload[0..4].try_into() {
+    match payload[0..4].try_into() {
+        Ok(ary) => {
         let value = u32::from_ne_bytes(ary);
         *payload = &payload[4..];
         return Ok(value);
     }
-    Err(WaylandError::MalformedMessage)
+        Err(_) => {
+            return Err(WaylandError::MalformedMessage);
+        }
+    }
 }
 
 fn consume_string(payload: &mut &[u8]) -> Result<String, WaylandError> {
@@ -465,15 +448,32 @@ fn consume_string(payload: &mut &[u8]) -> Result<String, WaylandError> {
     Ok(String::from_utf8_lossy(str_slice).into_owned())
 }
 
-fn consume_wayland_message<'a>(payload: &mut &'a [u8]) -> (u32, u16, usize, &'a [u8]) {
-    // Not pretty, but the main loop should have ensured the message is long enough
-    let obj_id = u32::from_ne_bytes(payload[0..4].try_into().unwrap());
-    let opcode = u16::from_ne_bytes(payload[4..6].try_into().unwrap());
-    let size = u16::from_ne_bytes(payload[6..8].try_into().unwrap()) as usize;
-    let message_size = size - 8;
-    let message_bytes = &payload[8..(8 + message_size)];
+fn consume_wayland_message<'a>(
+    payload: &mut &'a [u8],
+) -> Result<(u32, u16, usize, &'a [u8]), WaylandError> {
+    let obj_bytes: Result<[u8; 4], TryFromSliceError> = payload[0..4].try_into();
+    let op_bytes: Result<[u8; 2], TryFromSliceError> = payload[4..6].try_into();
+    let size_bytes: Result<[u8; 2], TryFromSliceError> = payload[6..8].try_into();
+
+    if let Ok(obj_bytes) = obj_bytes
+        && let Ok(op_bytes) = op_bytes
+        && let Ok(size_bytes) = size_bytes
+    {
+        let size = u16::from_ne_bytes(size_bytes) as usize;
+        if payload.len() < (size) {
+            return Err(WaylandError::BufferTooSmall);
+        }
+        let ret = Ok((
+            u32::from_ne_bytes(obj_bytes),
+            u16::from_ne_bytes(op_bytes),
+            size,
+            &payload[8..size],
+        ));
     *payload = &payload[size..];
-    (obj_id, opcode, size, message_bytes)
+        ret
+    } else {
+        Err(WaylandError::BufferTooSmall)
+    }
 }
 
 struct Context {
@@ -550,6 +550,7 @@ struct BufferInfo {
 pub enum WaylandError {
     // Field is actually used for debug output, but shows up as dead code
     UnknownParameterObject(u32),
+    BufferTooSmall,
     MalformedMessage,
 }
 
