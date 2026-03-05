@@ -215,8 +215,7 @@ fn parse_to_compositor(
                 context.surfaces.insert(
                     surface_id,
                     SurfaceInfo {
-                        created_at: timestamp,
-                        ..Default::default()
+                                                ..Default::default()
                     },
                 );
                 return Ok(());
@@ -521,7 +520,6 @@ enum CallbackType {
 
 #[derive(Clone)]
 struct SurfaceInfo {
-    created_at: SystemTime,
     xdg_surface: Option<u32>,
     xdg_toplevel: Option<u32>,
     last_width: Option<u32>,
@@ -533,7 +531,6 @@ struct SurfaceInfo {
 impl Default for SurfaceInfo {
     fn default() -> Self {
         Self {
-            created_at: SystemTime::now(),
             xdg_surface: None,
             xdg_toplevel: None,
             last_width: None,
