@@ -1,4 +1,4 @@
-use std::{thread, time::SystemTime};
+use std::{array::TryFromSliceError, thread, time::SystemTime};
 
 pub fn start() -> (
     thread::JoinHandle<Option<u128>>,
@@ -61,7 +61,7 @@ pub fn start() -> (
                                 "{}: ERR unable to parse message: {:?}\nBytes: {}",
                                 get_dir_error_string(&message.event_type),
                                 e,
-                                original_payload
+                                original_slice[0..(original_slice.len() - slice.len())]
                                     .iter()
                                     .map(|b| format!("{:02x}", b))
                                     .collect::<Vec<String>>()
@@ -74,23 +74,24 @@ pub fn start() -> (
         }
 
         // tx was disconnected, so now we aggragate our data and return it.
-        let mut surfaces = contexts.values().flat_map(|ctx| ctx.surfaces.clone()).collect::<Vec<_>>();
+        let mut surfaces = contexts
+            .values()
+            .flat_map(|ctx| ctx.surfaces.clone())
+            .collect::<Vec<_>>();
         surfaces.sort_by(|(_, a), (_, b)| {
             (a.last_height.unwrap_or(0) * a.last_width.unwrap_or(0))
                 .cmp(&(b.last_height.unwrap_or(0) * b.last_width.unwrap_or(0)))
         });
 
-        for (id, surface) in surfaces {
+        for (_id, surface) in surfaces {
             if surface.xdg_surface.is_some()
                 && surface.xdg_toplevel.is_some()
                 && let Some(first_commit) = surface.first_commit
             {
-                return Some(
-                    first_commit
-                        .duration_since(start_time)
-                        .unwrap()
-                        .as_millis(),
-                );
+                let duration = first_commit.duration_since(start_time);
+                if let Ok(duration) = duration {
+                    return Some(duration.as_millis());
+                }
             }
         }
         None
@@ -100,10 +101,10 @@ pub fn start() -> (
 }
 
 fn get_dir_string(t: &EventType) -> &'static str {
-        match t {
-            EventType::ToClient => "-> clnt",
-            _ => "-> comp",
-        }
+    match t {
+        EventType::ToClient => "-> clnt",
+        _ => "-> comp",
+    }
 }
 
 fn get_dir_error_string(t: &EventType) -> &'static str {
@@ -196,7 +197,7 @@ fn parse_to_compositor(
                 context.surfaces.insert(
                     surface_id,
                     SurfaceInfo {
-                                                ..Default::default()
+                        ..Default::default()
                     },
                 );
                 return Ok(());
@@ -215,10 +216,6 @@ fn parse_to_compositor(
 
                 let surface = context.surfaces.get_mut(&surface_id);
                 let Some(surface) = surface else {
-                    eprintln!(
-                        "X> comp: XdgWmBase(obj{:x})::get_xdg_surface: surface obj{:x} not found",
-                        obj_id, surface_id
-                    );
                     return Err(WaylandError::UnknownParameterObject(surface_id));
                 };
                 surface.xdg_surface = Some(new_id);
@@ -235,15 +232,14 @@ fn parse_to_compositor(
             if opcode == 1 {
                 // top-level
                 let toplevel_id = consume_u32(&mut payload)?;
-                let surface_id = context.xdg_surfaces.get(&obj_id).unwrap();
-                let surface = context.surfaces.get_mut(surface_id);
-                let Some(surface) = surface else {
-                    eprintln!(
-                        "X> comp: XdgSurface::TopLevel surface {} not found",
-                        surface_id
-                    );
-                    return Err(WaylandError::UnknownParameterObject(*surface_id));
-                };
+                let surface_id = context
+                    .xdg_surfaces
+                    .get(&obj_id)
+                    .ok_or(WaylandError::UnknownParameterObject(obj_id))?;
+                let surface = context
+                    .surfaces
+                    .get_mut(surface_id)
+                    .ok_or(WaylandError::UnknownParameterObject(*surface_id))?;
 
                 surface.xdg_toplevel = Some(toplevel_id);
                 #[cfg(debug_assertions)]
@@ -254,15 +250,13 @@ fn parse_to_compositor(
             }
             if opcode == 3 {
                 // SetWindowGeometry
-                let surface_id = context.xdg_surfaces.get(&obj_id).unwrap();
-                let surface = context.surfaces.get_mut(surface_id);
-                let Some(surface) = surface else {
-                    eprintln!(
-                        "X> comp: XdgSurface(obj{:x})::SetWindowGeometry: surface obj{:x} not found",
-                        obj_id, surface_id
-                    );
-                    return Err(WaylandError::UnknownParameterObject(*surface_id));
+                let Some(&surface_id) = context.xdg_surfaces.get(&obj_id) else {
+                    return Err(WaylandError::UnknownParameterObject(obj_id));
                 };
+                let surface = context
+                    .surfaces
+                    .get_mut(&surface_id)
+                    .ok_or(WaylandError::UnknownParameterObject(surface_id))?;
                 let _x = consume_u32(&mut payload)?;
                 let _y = consume_u32(&mut payload)?;
                 let width = consume_u32(&mut payload)?;
@@ -274,7 +268,10 @@ fn parse_to_compositor(
         Some(WaylandTypes::Surface) => {
             if opcode == 6 {
                 // Commit
-                let surface = context.surfaces.get_mut(&obj_id).unwrap();
+                let surface = context
+                    .surfaces
+                    .get_mut(&obj_id)
+                    .ok_or(WaylandError::UnknownParameterObject(obj_id))?;
                 if surface.first_commit.is_none() {
                     surface.first_commit = Some(timestamp);
                 }
@@ -284,14 +281,13 @@ fn parse_to_compositor(
             }
             if opcode == 1 {
                 // Attach
-                let surface = context.surfaces.get_mut(&obj_id).unwrap();
+                let surface = context
+                    .surfaces
+                    .get_mut(&obj_id)
+                    .ok_or(WaylandError::UnknownParameterObject(obj_id))?;
                 let buffer_id = consume_u32(&mut payload)?;
 
                 let Some(buffer) = context.buffers.get(&buffer_id) else {
-                    eprintln!(
-                        "X> comp: Surface(obj{:x})::Attach: buffer obj{:x} not found",
-                        obj_id, buffer_id
-                    );
                     return Err(WaylandError::UnknownParameterObject(buffer_id));
                 };
                 surface.last_width = Some(buffer.width);
@@ -395,7 +391,10 @@ fn parse_to_client(
         Some(WaylandTypes::Surface) => {
             if opcode == 0 {
                 // Enter
-                let surface = context.surfaces.get_mut(&obj_id).unwrap();
+                let surface = context
+                    .surfaces
+                    .get_mut(&obj_id)
+                    .ok_or(WaylandError::UnknownParameterObject(obj_id))?;
                 if surface.first_entered.is_none() {
                     surface.first_entered = Some(timestamp);
                     #[cfg(debug_assertions)]
@@ -427,10 +426,10 @@ fn parse_to_client(
 fn consume_u32(payload: &mut &[u8]) -> Result<u32, WaylandError> {
     match payload[0..4].try_into() {
         Ok(ary) => {
-        let value = u32::from_ne_bytes(ary);
-        *payload = &payload[4..];
-        return Ok(value);
-    }
+            let value = u32::from_ne_bytes(ary);
+            *payload = &payload[4..];
+            return Ok(value);
+        }
         Err(_) => {
             return Err(WaylandError::MalformedMessage);
         }
@@ -469,7 +468,7 @@ fn consume_wayland_message<'a>(
             size,
             &payload[8..size],
         ));
-    *payload = &payload[size..];
+        *payload = &payload[size..];
         ret
     } else {
         Err(WaylandError::BufferTooSmall)
@@ -568,7 +567,12 @@ pub struct Event {
 }
 
 impl Event {
-    pub fn new(connection_id: u32, event_type: EventType, timestamp: SystemTime, payload: Vec<u8>) -> Self {
+    pub fn new(
+        connection_id: u32,
+        event_type: EventType,
+        timestamp: SystemTime,
+        payload: Vec<u8>,
+    ) -> Self {
         Self {
             connection_id,
             event_type,

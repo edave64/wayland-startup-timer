@@ -4,7 +4,6 @@
 // It then tracks every window created and destroyed measures the time between the start of the
 // client and when the largest window is created.
 // The assumption is that smaller windows may be splash screens.
-
 #![feature(unix_socket_ancillary_data)]
 #![feature(default_field_values)]
 #![feature(linux_pidfd)]
