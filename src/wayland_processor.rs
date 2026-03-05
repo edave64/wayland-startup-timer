@@ -34,7 +34,7 @@ pub fn start() -> (
                         #[cfg(debug_assertions)]
                         eprintln!(
                             "{}: leftover: {}",
-                            get_dir_string(&message.event_type, false),
+                            get_dir_string(&message.event_type),
                             leftover.len()
                         );
                         // This allocates a new Vec, but I don't think this should happen often, if
@@ -76,7 +76,7 @@ pub fn start() -> (
                         if let Err(e) = ret {
                             eprintln!(
                                 "{}: ERR unable to parse message: {:?}\nBytes: {}",
-                                get_dir_string(&message.event_type, true),
+                                get_dir_error_string(&message.event_type),
                                 e,
                                 original_payload
                                     .iter()
@@ -118,17 +118,17 @@ pub fn start() -> (
     (join_handle, tx)
 }
 
-fn get_dir_string(t: &EventType, error: bool) -> &'static str {
-    if error {
-        match t {
-            EventType::ToClient => "X> clnt",
-            _ => "X> comp",
-        }
-    } else {
+fn get_dir_string(t: &EventType) -> &'static str {
         match t {
             EventType::ToClient => "-> clnt",
             _ => "-> comp",
         }
+}
+
+fn get_dir_error_string(t: &EventType) -> &'static str {
+    match t {
+        EventType::ToClient => "X> clnt",
+        _ => "X> comp",
     }
 }
 
