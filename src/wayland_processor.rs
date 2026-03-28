@@ -563,6 +563,7 @@ impl Context {
             surfaces: std::collections::HashMap::<u32, SurfaceInfo>::new(),
             xdg_surfaces: std::collections::HashMap::<u32, u32>::new(),
             buffers: std::collections::HashMap::<u32, BufferInfo>::new(),
+            pending_dma_buffs: std::collections::VecDeque::<BufferInfo>::new(),
         };
 
         ret.object_type_registry
