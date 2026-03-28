@@ -162,6 +162,9 @@ fn parse_to_compositor(
                     "wl_compositor" => Some(WaylandTypes::Compositor),
                     "xdg_wm_base" => Some(WaylandTypes::XdgWmBase),
                     "wl_shm" => Some(WaylandTypes::Shm),
+                    "wp_single_pixel_buffer_manager_v1" => {
+                        Some(WaylandTypes::WpSinglePixelBufferManager)
+                    }
                     "zwp_linux_dmabuf_v1" => Some(WaylandTypes::ZwpLinuxDmabuf),
                     _ => None,
                 };
@@ -332,7 +335,7 @@ fn parse_to_compositor(
                 return Ok(());
             }
         }
-Some(WaylandTypes::ZwpLinuxDmabuf) => {
+        Some(WaylandTypes::ZwpLinuxDmabuf) => {
             if opcode == 1 {
                 // CreateParams
                 let id: u32 = consume_u32(&mut payload)?;
@@ -360,6 +363,23 @@ Some(WaylandTypes::ZwpLinuxDmabuf) => {
                 context
                     .object_type_registry
                     .insert(id, WaylandTypes::Buffer);
+            }
+        }
+        Some(WaylandTypes::WpSinglePixelBufferManager) => {
+            if opcode == 1 {
+                // create_u32_rgba_buffer
+                let id: u32 = consume_u32(&mut payload)?;
+
+                context
+                    .object_type_registry
+                    .insert(id, WaylandTypes::WpSinglePixelBufferManager);
+                context.buffers.insert(
+                    id,
+                    BufferInfo {
+                        height: 1,
+                        width: 1,
+                    },
+                );
             }
         }
         _ => {}
@@ -436,7 +456,7 @@ fn parse_to_client(
                 }
             }
         }
-Some(WaylandTypes::ZwpLinuxBufferParams) => {
+        Some(WaylandTypes::ZwpLinuxBufferParams) => {
             if opcode == 0 {
                 // Created
                 let buffer_id = consume_u32(&mut payload)?;
@@ -564,6 +584,7 @@ enum WaylandTypes {
     ShmPool,
     Buffer,
     Callback(CallbackType),
+    WpSinglePixelBufferManager,
     ZwpLinuxDmabuf,
     ZwpLinuxBufferParams,
 }
