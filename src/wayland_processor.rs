@@ -162,6 +162,7 @@ fn parse_to_compositor(
                     "wl_compositor" => Some(WaylandTypes::Compositor),
                     "xdg_wm_base" => Some(WaylandTypes::XdgWmBase),
                     "wl_shm" => Some(WaylandTypes::Shm),
+                    "zwp_linux_dmabuf_v1" => Some(WaylandTypes::ZwpLinuxDmabuf),
                     _ => None,
                 };
 
@@ -331,6 +332,36 @@ fn parse_to_compositor(
                 return Ok(());
             }
         }
+Some(WaylandTypes::ZwpLinuxDmabuf) => {
+            if opcode == 1 {
+                // CreateParams
+                let id: u32 = consume_u32(&mut payload)?;
+                context
+                    .object_type_registry
+                    .insert(id, WaylandTypes::ZwpLinuxBufferParams);
+            }
+        }
+        Some(WaylandTypes::ZwpLinuxBufferParams) => {
+            if opcode == 2 {
+                // Create
+                let width = consume_u32(&mut payload)?;
+                let height = consume_u32(&mut payload)?;
+
+                context
+                    .pending_dma_buffs
+                    .push_back(BufferInfo { height, width });
+            } else if opcode == 3 {
+                // CreateImmediate
+                let id = consume_u32(&mut payload)?;
+                let width = consume_u32(&mut payload)?;
+                let height = consume_u32(&mut payload)?;
+
+                context.buffers.insert(id, BufferInfo { height, width });
+                context
+                    .object_type_registry
+                    .insert(id, WaylandTypes::Buffer);
+            }
+        }
         _ => {}
     }
     #[cfg(debug_assertions)]
@@ -403,6 +434,28 @@ fn parse_to_client(
                         obj_id, timestamp
                     );
                 }
+            }
+        }
+Some(WaylandTypes::ZwpLinuxBufferParams) => {
+            if opcode == 0 {
+                // Created
+                let buffer_id = consume_u32(&mut payload)?;
+                let buffer_info = context.pending_dma_buffs.pop_front();
+
+                if let Some(buffer_info) = buffer_info {
+                    context.buffers.insert(buffer_id, buffer_info);
+                    context
+                        .object_type_registry
+                        .insert(buffer_id, WaylandTypes::Buffer);
+                } else {
+                    // We seem to have received a success for a buffer we didn't create
+                    return Err(WaylandError::UnexpectedMessage);
+                }
+            }
+            if opcode == 1 {
+                // Failed
+                // -> Discard the pending buffer
+                context.pending_dma_buffs.pop_front();
             }
         }
         _ => {}
@@ -480,6 +533,7 @@ struct Context {
     surfaces: std::collections::HashMap<u32, SurfaceInfo>,
     xdg_surfaces: std::collections::HashMap<u32, u32>,
     buffers: std::collections::HashMap<u32, BufferInfo>,
+    pending_dma_buffs: std::collections::VecDeque<BufferInfo>,
 }
 
 impl Context {
@@ -510,6 +564,8 @@ enum WaylandTypes {
     ShmPool,
     Buffer,
     Callback(CallbackType),
+    ZwpLinuxDmabuf,
+    ZwpLinuxBufferParams,
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -551,6 +607,7 @@ pub enum WaylandError {
     UnknownParameterObject(u32),
     BufferTooSmall,
     MalformedMessage,
+    UnexpectedMessage,
 }
 
 pub enum EventType {
